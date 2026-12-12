@@ -1,0 +1,199 @@
+{
+  "_README_FIRST": "Fill in the TOP section from the competition README before every run. Keys that start with _ are help text and are ignored. Names are not case-sensitive. A DOMAIN\\ prefix on a name is ignored.",
+
+  "authorizedAdministrators": [],
+  "authorizedUsers": [],
+
+  "_criticalServicesHelp": "Tags for every service/role the README says must keep working. Valid tags: AD, DNS, DHCP, HTTP, FTP, SMB, Printing, RDP, WinRM, SSH, SNMP, SMTP, SQL, Telnet, VNC, WebDAV, VPN, WDS, NFS, WINS. On a domain controller AD, SMB and DNS (when the DNS role is installed) are added automatically. A critical service is never disabled, its firewall ports are opened, and anything that could break it is skipped.",
+  "criticalServices": [],
+
+  "_groupsHelp": "Groups the README asks for, with their members. Example: { \"Accounting\": [\"alice\", \"bob\"] }. On a domain controller these are AD groups.",
+  "groups": {},
+
+  "_remoteDesktopUsersHelp": "Only used when RDP is critical. Users who should be in the Remote Desktop Users group. Leave EMPTY to only report the members instead of changing them.",
+  "remoteDesktopUsers": [],
+
+  "_requiredSharesHelp": "SMB shares the README says must remain. ADMIN$, C$, IPC$, print$, NETLOGON and SYSVOL are always kept.",
+  "requiredShares": [],
+
+  "_requiredSoftwareHelp": "Programs the README says must stay installed (substring match). They are never reported as prohibited.",
+  "requiredSoftware": [],
+
+  "_requiredFeaturesHelp": "Windows feature names (from Get-WindowsFeature) that must never be removed, e.g. Web-Basic-Auth if the README needs basic authentication.",
+  "requiredFeatures": [],
+
+  "_defaultPasswordHelp": "Password given to every authorized user except the account running the script. Must meet the password policy below (length + complexity). Leave empty to be prompted. Stored in plain text.",
+  "defaultPassword": "",
+
+  "_OPTIONS": "Everything below has safe defaults. Change only if you understand the effect. Each option says what it does and whether it can cost points.",
+
+  "accountPolicy": {
+    "_help": "Applied with secedit on member/standalone servers and with Set-ADDefaultDomainPasswordPolicy on a domain controller.",
+    "MinimumPasswordLength": 14,
+    "MaximumPasswordAgeDays": 60,
+    "MinimumPasswordAgeDays": 1,
+    "PasswordHistorySize": 24,
+    "PasswordComplexity": true,
+    "ReversibleEncryption": false,
+    "LockoutThreshold": 5,
+    "LockoutDurationMinutes": 30,
+    "ResetLockoutCounterMinutes": 30
+  },
+
+  "users": {
+    "_unauthorizedUserAction": "Remove, Disable or Report. Remove asks once per user unless -Force. RISK: if a forensic question asks about a user, answer it first. Recreating a deleted user with the same name usually gets the points back.",
+    "unauthorizedUserAction": "Remove",
+    "_domainUnauthorizedUserAction": "Same choices, used for Active Directory users on a domain controller.",
+    "domainUnauthorizedUserAction": "Remove",
+    "_unauthorizedAdminAction": "Demote (remove from admin groups) or Report.",
+    "unauthorizedAdminAction": "Demote",
+    "addMissingAdministrators": true,
+    "createMissingUsers": false,
+    "setPasswords": true,
+    "disableGuest": true,
+    "_disableBuiltinAdministrator": "Member/standalone servers only. Never disables the account you are logged in as.",
+    "disableBuiltinAdministrator": true,
+    "_disableBuiltinAdministratorOnDC": "Off by default: on a DC the built-in Administrator is often the account the image expects you to use.",
+    "disableBuiltinAdministratorOnDC": false,
+    "renameAdministratorTo": "",
+    "renameGuestTo": "",
+    "removeExtraGroupMembers": false
+  },
+
+  "roles": {
+    "_disableNonCriticalRoleServices": "Stops and disables the service of an installed role that is NOT in criticalServices (for example W3SVC when HTTP is not critical). The preflight screen lists exactly which ones before anything runs.",
+    "disableNonCriticalRoleServices": true,
+    "_removeSafeFeatures": "Uninstalls features that are essentially never required: SMB1, PowerShell 2.0, Telnet/TFTP clients, Simple TCP/IP. Takes effect after a reboot.",
+    "removeSafeFeatures": true,
+    "_removeUnneededRoles": "OFF by default. Uninstalls whole roles that are not critical (Web Server, FTP, SNMP, Fax, WDS, ...). Scores a point on some images, but if the README needed the role you lose points and it is slow to reinstall. Turn on only after checking the preflight list.",
+    "removeUnneededRoles": false
+  },
+
+  "firewall": {
+    "defaultInboundAction": "Block",
+    "defaultOutboundAction": "Allow",
+    "logAllowed": true,
+    "logBlocked": true,
+    "_blockInboundPing": "Off: some scoring checks and the README may require ping.",
+    "blockInboundPing": false,
+    "_disableSuspiciousRules": "Disables enabled inbound ALLOW rules that are not part of a Windows rule group and either open a known backdoor port or run a program from Temp/AppData/Users/ProgramData. Asks first unless -Force.",
+    "disableSuspiciousRules": true
+  },
+
+  "shares": {
+    "_removeUnrequiredShares": "Removes non-default shares not listed in requiredShares (asks per share). Skipped (report only) when SMB is critical and requiredShares is empty.",
+    "removeUnrequiredShares": true,
+    "_fixSharePermissions": "On shares that are kept: removes Everyone, ANONYMOUS LOGON, Guests and Guest from the SHARE permissions and gives Authenticated Users the same access, capped at Change (Full is never needed at share level). NTFS permissions are reported, not changed.",
+    "fixSharePermissions": true,
+    "enableAccessBasedEnumeration": true,
+    "_requireSmbEncryption": "Off: older clients cannot connect to an encrypted share.",
+    "requireSmbEncryption": false
+  },
+
+  "iis": {
+    "disableDirectoryBrowsing": true,
+    "enableLogging": true,
+    "removeServerHeader": true,
+    "removeXPoweredBy": true,
+    "blockTraceVerb": true,
+    "disableAspNetDebug": true,
+    "_fixLocalSystemAppPools": "Changes application pools that run as LocalSystem to ApplicationPoolIdentity. Very commonly scored. Small risk a badly written site needs the extra rights.",
+    "fixLocalSystemAppPools": true,
+    "_disableAnonymousAuth": "OFF: a public web site needs anonymous authentication. Turning it off can break the site and cost points.",
+    "disableAnonymousAuth": false
+  },
+
+  "ftp": {
+    "_disableAnonymous": "Disables anonymous FTP and enables basic authentication. Turn off only if the README says anonymous FTP is required.",
+    "disableAnonymous": true,
+    "enableLogging": true,
+    "enableLogonAttemptRestrictions": true
+  },
+
+  "dns": {
+    "disableZoneTransfers": true,
+    "secureDynamicUpdates": true,
+    "_disableInsecureUpdatesOnFileZones": "Non-AD zones that allow 'Nonsecure and secure' updates are set to 'None'.",
+    "disableInsecureUpdatesOnFileZones": true,
+    "cachePollutionProtection": true,
+    "cacheLockingPercent": 100,
+    "enableResponseRateLimiting": true,
+    "enableGlobalQueryBlockList": true,
+    "logAllEvents": true,
+    "_enableDebugLogging": "Turns on DNS debug logging (all packets) to %SystemRoot%\\System32\\dns\\dns.log with a 500 MB cap.",
+    "enableDebugLogging": true
+  },
+
+  "dhcp": {
+    "enableAuditLog": true,
+    "dnsUpdatesOnlyOnClientRequest": true,
+    "enableNameProtection": true
+  },
+
+  "activeDirectory": {
+    "fixDangerousAccountFlags": true,
+    "_fixDangerousAccountFlagsHelp": "For all enabled users except krbtgt: clears 'Password never expires', 'Store password using reversible encryption', 'Do not require Kerberos preauthentication', 'Password not required' and unconstrained delegation.",
+    "cleanPrivilegedGroups": true,
+    "fixPreWindows2000Group": true,
+    "disableAnonymousLdap": true,
+    "machineAccountQuotaZero": true,
+    "protectOUsFromDeletion": true,
+    "_fixDomainControllerPolicyRights": "Removes Everyone/Users/Guests/Domain Users/Anonymous/Authenticated Users from dangerous rights in the Default Domain Controllers Policy (SYSVOL GptTmpl.inf) and bumps the GPO version. Original file is backed up.",
+    "fixDomainControllerPolicyRights": true,
+    "_enableRecycleBin": "OFF: enabling the AD Recycle Bin cannot be undone.",
+    "enableRecycleBin": false,
+    "ldapServerSigning": true,
+    "ldapChannelBinding": true
+  },
+
+  "tls": {
+    "_hardenSchannel": "Disables SSL 2.0/3.0, TLS 1.0/1.1 and RC4/DES/3DES/NULL ciphers, enables TLS 1.2. Takes effect after a reboot. Very old clients/SQL versions may fail to connect.",
+    "hardenSchannel": true
+  },
+
+  "misc": {
+    "_enableIEEnhancedSecurity": "Turns IE Enhanced Security Configuration ON for Administrators and Users (server-only scored item). Makes browsing on the server annoying, so download what you need first.",
+    "enableIEEnhancedSecurity": true,
+    "_removeWsusRedirect": "Removes a WSUS server redirect (UseWUServer/WUServer). Turn off if the README says to use a WSUS server.",
+    "removeWsusRedirect": true,
+    "_hostsAction": "Reset (backed up first) or Report.",
+    "hostsAction": "Reset",
+    "_filesAction": "Report or Quarantine (moves files to C:\\CP-Quarantine, never deletes). Answer forensic questions first.",
+    "filesAction": "Report",
+    "_attemptUninstall": "Offers to uninstall each prohibited program one at a time.",
+    "attemptUninstall": false,
+    "fixUnquotedServicePaths": true,
+    "disableSuspiciousTasks": true,
+    "installDefenderIfMissing": true,
+    "triggerWindowsUpdateScan": true,
+    "runBestPracticesAnalyzer": true,
+    "_resetLocalGpoRegistryPol": "OFF: backs up and deletes the local Group Policy registry.pol files so attacker-planted local policies stop re-applying. Also clears any legitimate local policy.",
+    "resetLocalGpoRegistryPol": false,
+    "_disableNetbiosOverTcpip": "OFF: harmless on most images, but some old file-sharing setups depend on NetBIOS.",
+    "disableNetbiosOverTcpip": false
+  },
+
+  "prohibited": {
+    "software": [
+      "Wireshark", "Npcap", "WinPcap", "Nmap", "Zenmap", "Angry IP Scanner", "Advanced IP Scanner", "Cain", "John the Ripper", "Hashcat",
+      "Ophcrack", "L0phtCrack", "THC Hydra", "Metasploit", "Burp Suite", "Aircrack", "NetStumbler", "Netcat", "Nessus", "Cheat Engine",
+      "Process Hacker", "TeamViewer", "AnyDesk", "TightVNC", "UltraVNC", "RealVNC", "Ammyy", "Radmin", "LogMeIn", "Splashtop", "RustDesk",
+      "uTorrent", "BitTorrent", "qBittorrent", "Vuze", "FrostWire", "LimeWire", "Shareaza", "eMule", "Deluge", "Tor Browser",
+      "CCleaner", "Steam", "Epic Games", "Minecraft", "Roblox", "Battle.net", "itunes", "BloodHound", "Responder", "PowerSploit",
+      "Mimikatz", "XAMPP", "WAMP", "Npackd", "ngrok", "HFS", "Http File Server"
+    ],
+    "executables": [
+      "nc.exe", "nc64.exe", "ncat.exe", "netcat.exe", "socat.exe", "nmap.exe", "mimikatz.exe", "mimilib.dll", "psexec.exe", "PsExec64.exe",
+      "wce.exe", "pwdump.exe", "pwdump7.exe", "fgdump.exe", "gsecdump.exe", "john.exe", "hashcat.exe", "hydra.exe", "procdump.exe", "procdump64.exe",
+      "lazagne.exe", "rubeus.exe", "sharphound.exe", "SharpHound.ps1", "kerbrute.exe", "responder.exe", "plink.exe", "chisel.exe", "ngrok.exe",
+      "frpc.exe", "winPEASx64.exe", "winPEAS.exe", "PowerUp.ps1", "Invoke-Mimikatz.ps1", "PowerView.ps1", "Inveigh.ps1", "secretsdump.py", "hfs.exe"
+    ],
+    "mediaExtensions": [
+      ".mp3", ".mp4", ".m4a", ".m4v", ".wav", ".wma", ".wmv", ".flac", ".aac", ".ogg", ".avi", ".mkv", ".mov", ".flv", ".webm",
+      ".mpg", ".mpeg", ".3gp", ".aiff", ".opus"
+    ],
+    "_imagesNote": "Pictures (.jpg/.png/.gif) are not listed on purpose: IIS's default page and many programs ship images, so quarantining them can break a scored web site. Look for suspicious pictures by hand in user folders.",
+    "otherExtensions": [ ".torrent", ".kdbx", ".pcap", ".pcapng", ".dit", ".hiv", ".kirbi", ".ccache", ".dmp" ],
+    "namePatterns": [ "*password*", "*passwd*", "*credential*", "*creds*", "*secret*", "*hashes*", "*shadow*", "ntds*", "sam.save", "system.save" ]
+  }
+}
