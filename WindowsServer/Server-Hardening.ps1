@@ -1181,6 +1181,48 @@ function Invoke-SDomainUsers {
 # =====================================================================================================
 #  ACTIVE DIRECTORY HARDENING (domain controllers)
 # =====================================================================================================
+function Invoke-SAdAclCheck {
+    # Finds non-default principals that can DCSync (replicate password hashes) or fully control the
+    # domain root / AdminSDHolder. A leftover ACE like this is a classic backdoor after a migration.
+    if (-not (Test-Path 'AD:\')) { Write-SLog 'AD: drive not available; ACL check skipped.' WARN; return }
+    $dsid = $script:S.DomainSid
+    $rootSid = $dsid; try { $rootSid = (Get-ADDomain (Get-ADForest).RootDomain).DomainSID.Value } catch { }
+    $okSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-9', "$dsid-512", "$dsid-516", "$dsid-521", "$rootSid-519", "$rootSid-498", 'S-1-3-0', 'S-1-5-10')
+    $repl = @{ '1131f6aa-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes'; '1131f6ad-9c07-11d1-f79f-00c04fc2dcd2' = 'Replicating Directory Changes All'; '89e95b76-444d-4c62-991a-0facbeda640c' = 'Replicating Directory Changes In Filtered Set' }
+    $rows = @()
+    $dn = $script:S.Domain.DistinguishedName
+    foreach ($target in @(@($dn, 'domain root'), @("CN=AdminSDHolder,CN=System,$dn", 'AdminSDHolder'))) {
+        $tdn = $target[0]; $label = $target[1]
+        $acl = $null; try { $acl = Get-Acl -Path "AD:\$tdn" -ErrorAction Stop } catch { Write-SLog "Could not read ACL of $label : $($_.Exception.Message)" WARN; continue }
+        $remove = @()
+        foreach ($ace in @($acl.Access)) {
+            if ($ace.AccessControlType -ne 'Allow' -or $ace.IsInherited) { continue }
+            $sid = $null; try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { $sid = "$($ace.IdentityReference)" }
+            if ($okSids -contains $sid) { continue }
+            $rights = [string]$ace.ActiveDirectoryRights
+            $what = $null
+            if ($rights -match 'GenericAll|WriteDacl|WriteOwner') { $what = $rights }
+            elseif ($rights -match 'ExtendedRight' -and $label -eq 'domain root') {
+                $og = $ace.ObjectType.ToString()
+                if ($repl.ContainsKey($og)) { $what = "$($repl[$og]) (DCSync)" } elseif ($ace.ObjectType -eq [guid]::Empty) { $what = 'All extended rights (includes DCSync)' }
+            }
+            if (-not $what) { continue }
+            $rows += [pscustomobject]@{ Object = $label; Identity = "$($ace.IdentityReference)"; Sid = $sid; Right = $what }
+            if ($what -match 'DCSync|GenericAll|WriteDacl|WriteOwner' -and $label -eq 'domain root' -and $what -notmatch 'Filtered Set') { $remove += , @($ace, $what) }
+            elseif ($label -eq 'AdminSDHolder') { $remove += , @($ace, $what) }
+        }
+        foreach ($r in $remove) {
+            $ace = $r[0]; $what = $r[1]
+            Write-SLog "$label grants '$($ace.IdentityReference)' $what. This lets that account take over the domain." RISK
+            if (Confirm-SAction "Remove '$($ace.IdentityReference)' $what from $label?") {
+                $a = $ace; $tp = "AD:\$tdn"
+                Invoke-SChange "Removed '$($ace.IdentityReference)' $what from $label" { $cur = Get-Acl -Path $tp; [void]$cur.RemoveAccessRuleSpecific($a); Set-Acl -Path $tp -AclObject $cur }
+            }
+        }
+    }
+    Export-SReport 'ad-dangerous-acls' $rows 'Non-default accounts with DCSync or full control on the domain root/AdminSDHolder (backdoors).'
+}
+
 function Invoke-SADHardening {
     if (-not $script:S.IsDC) { Write-SLog 'Not a domain controller. Skipped.' INFO; return }
     if (-not $script:S.Domain) { Write-SLog 'ActiveDirectory module unavailable.' ERROR; return }
@@ -1247,6 +1289,9 @@ function Invoke-SADHardening {
         $scripts = @(Get-ChildItem -LiteralPath $sysvol -Recurse -File -Include '*.bat', '*.cmd', '*.ps1', '*.vbs', '*.js', '*.exe' -ErrorAction SilentlyContinue | Select-Object FullName, Length, LastWriteTime)
         Export-SReport 'sysvol-scripts' $scripts 'Logon/startup scripts and programs in SYSVOL/NETLOGON. Look for malicious ones.'
     }
+
+    # ---- DCSync rights and full-control ACEs on the domain root / AdminSDHolder ----------------------
+    Invoke-SAdAclCheck
 
     # ---- Misc reports ------------------------------------------------------------------------------
     $krb = Get-ADUser -Identity "$($script:S.DomainSid)-502" -Properties PasswordLastSet
@@ -1497,6 +1542,21 @@ function Get-SRegistryEntries {
     $e += New-SRegEntry $ss 'ScreenSaverIsSecure' String '1' 'Screen saver password protected'
     $e += New-SRegEntry $ss 'ScreenSaveTimeOut' String '900' 'Screen saver timeout 900 s'
 
+    # ---- Google Chrome (only when misc.chromePolicies is true) -------------------------------------
+    $gc = 'HKLM:\SOFTWARE\Policies\Google\Chrome'
+    $e += New-SRegEntry $gc 'SafeBrowsingProtectionLevel' DWord 1 'Chrome: Safe Browsing standard protection' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'DefaultPopupsSetting' DWord 2 'Chrome: block pop-ups' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'DownloadRestrictions' DWord 1 'Chrome: block dangerous downloads' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'PasswordManagerEnabled' DWord 0 'Chrome: do not save passwords' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'BlockThirdPartyCookies' DWord 1 'Chrome: block third-party cookies' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'SafeBrowsingForTrustedSourcesEnabled' Delete $null 'Chrome: remove policy that skips Safe Browsing for some sources' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gc 'DefaultBrowserSettingEnabled' DWord 1 'Chrome: allow Chrome to be the default browser' -Opt 'misc.chromePolicies'
+    $gu = 'HKLM:\SOFTWARE\Policies\Google\Update'
+    $e += New-SRegEntry $gu 'UpdateDefault' DWord 1 'Google Update: updates allowed (keeps Chrome current)' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gu 'Update{8A69D345-D564-463C-AFF1-A69D9E530F96}' DWord 1 'Google Update: Chrome updates allowed' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gu 'AutoUpdateCheckPeriodMinutes' Delete $null 'Google Update: remove policy that delays/disables update checks' -Opt 'misc.chromePolicies'
+    $e += New-SRegEntry $gu 'DisableAutoUpdateChecksCheckboxValue' Delete $null 'Google Update: remove policy that disables update checks' -Opt 'misc.chromePolicies'
+
     # ---- .NET strong crypto (TLS 1.2 for .NET apps) -------------------------------------------------
     foreach ($k in @('HKLM:\SOFTWARE\Microsoft\.NETFramework\v4.0.30319', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\.NETFramework\v4.0.30319', 'HKLM:\SOFTWARE\Microsoft\.NETFramework\v2.0.50727', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\.NETFramework\v2.0.50727')) {
         $e += New-SRegEntry $k 'SchUseStrongCrypto' DWord 1 '.NET: use strong cryptography' -Opt 'tls.hardenSchannel'
@@ -1553,6 +1613,16 @@ function Invoke-SRegistry {
         Set-SReg 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10' 'Start' DWord 4 'Disable the SMBv1 client driver'
     }
     if ([bool](Get-SOpt 'tls' 'hardenSchannel' $true)) { Set-SSchannel }
+    if ([bool](Get-SOpt 'misc' 'setChromeDefaultBrowser' $false)) {
+        $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+        if ($chrome) {
+            $xmlPath = Join-Path $env:ProgramData 'CP-Server\DefaultAssociations.xml'
+            $xml = @('<?xml version="1.0" encoding="UTF-8"?>', '<DefaultAssociations>') + (@('.htm', '.html', '.shtml', '.xht', '.xhtml', 'http', 'https', 'ftp') | ForEach-Object { "  <Association Identifier=""$_"" ProgId=""ChromeHTML"" ApplicationName=""Google Chrome"" />" }) + @('</DefaultAssociations>')
+            Invoke-SChange "Wrote default-app associations (Chrome for http/https/.html) to $xmlPath" { New-Item -ItemType Directory -Path (Split-Path $xmlPath) -Force | Out-Null; Set-Content -LiteralPath $xmlPath -Value $xml -Encoding UTF8 }
+            Set-SReg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DefaultAssociationsConfiguration' String $xmlPath 'Default browser = Google Chrome for all users (applies at next sign-in)'
+        }
+        else { Write-SLog 'setChromeDefaultBrowser is on but Chrome is not installed. Install the latest stable Chrome first.' WARN }
+    }
     if ([bool](Get-SOpt 'misc' 'disableNetbiosOverTcpip' $false) -and -not (Test-SCritical 'WINS')) {
         foreach ($i in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces' -ErrorAction SilentlyContinue)) {
             Set-SReg $i.PSPath.Replace('Microsoft.PowerShell.Core\Registry::', 'Registry::') 'NetbiosOptions' DWord 2 "Disable NetBIOS over TCP/IP on $($i.PSChildName)"
@@ -1695,10 +1765,12 @@ function Invoke-SServices {
     if ([bool](Get-SOpt 'roles' 'disableNonCriticalRoleServices' $true)) {
         foreach ($r in @(Get-SNonCriticalRoleServices)) { $toDisable += [pscustomobject]@{ Name = $r.Service; Why = "role service for $($r.Tag), which is not critical" } }
     }
+    foreach ($n in @(@(Get-SProp $script:S.Config 'extraServicesToDisable' @()) | Where-Object { $_ })) { $toDisable += [pscustomobject]@{ Name = $n; Why = 'listed in extraServicesToDisable (server-config.json)' } }
+    $keepNames = @(@(Get-SProp $script:S.Config 'servicesToKeep' @()) | Where-Object { $_ } | ForEach-Object { $_.name })
 
     foreach ($item in $toDisable) {
         foreach ($svc in @(Get-Service -Name $item.Name -ErrorAction SilentlyContinue)) {
-            if ($script:S.ProtectedServices -contains $svc.Name) { continue }
+            if ($script:S.ProtectedServices -contains $svc.Name -or $keepNames -contains $svc.Name) { continue }
             if ($svc.Name -match $script:S.ScoringPattern -or $svc.DisplayName -match $script:S.ScoringPattern) { continue }
             $mode = (Get-SServiceState $svc.Name).StartMode
             if ($svc.Status -eq 'Stopped' -and $mode -eq 'Disabled') { continue }
@@ -1718,6 +1790,10 @@ function Invoke-SServices {
     )
     foreach ($tag in $script:S.Critical) { foreach ($n in $script:CriticalMap[$tag].services) { $ensure += , @($n, 'Automatic') } }
     if ($script:S.IsDC) { $ensure += , @('W32Time', 'Automatic') }
+    foreach ($k in @(@(Get-SProp $script:S.Config 'servicesToKeep' @()) | Where-Object { $_ -and $_.name })) {
+        $st = if ($k.startupType -in @('Automatic', 'Manual')) { $k.startupType } else { 'Manual' }
+        $ensure += , @($k.name, $st)
+    }
     foreach ($e in $ensure) {
         foreach ($svc in @(Get-Service -Name $e[0] -ErrorAction SilentlyContinue)) {
             $n = $svc.Name; $want = $e[1]
@@ -2116,6 +2192,15 @@ function Invoke-SDns {
     foreach ($z in @($zones | Where-Object { $_.ZoneType -eq 'Primary' })) {
         $zn = $z.ZoneName
         if ($c.disableZoneTransfers -and $z.SecureSecondaries -ne 'NoTransfer') { Invoke-SChange "DNS zone '$zn': zone transfers disabled (was $($z.SecureSecondaries))" { Set-DnsServerPrimaryZone -Name $zn -SecureSecondaries NoTransfer } }
+        if ($c.disableZoneTransfers -and $z.Notify -and [string]$z.Notify -ne 'NoNotify') { Invoke-SChange "DNS zone '$zn': stopped notifying secondary servers (was $($z.Notify); listed: $(@($z.NotifyServers) -join ', '))" { Set-DnsServerPrimaryZone -Name $zn -Notify NoNotify } }
+        if (@($z.SecondaryServers).Count) { Write-SLog "DNS zone '$zn' still lists secondary server(s) $(@($z.SecondaryServers) -join ', '). Transfers are off, but remove them in the zone's Zone Transfers tab if they are not company servers." REPORT }
+        $myNames = @("$env:COMPUTERNAME.", "$([System.Net.Dns]::GetHostEntry('localhost').HostName).".ToLower())
+        foreach ($ns in @(Get-DnsServerResourceRecord -ZoneName $zn -RRType NS -ErrorAction SilentlyContinue | Where-Object { $_.HostName -eq '@' })) {
+            $nsHost = [string]$ns.RecordData.NameServer
+            if ($nsHost -and -not ($nsHost.ToLower().StartsWith("$($env:COMPUTERNAME.ToLower()).")) -and $myNames -notcontains $nsHost.ToLower()) {
+                Write-SLog "DNS zone '$zn' lists name server '$nsHost' (not this server). If it is not a company DNS server (e.g. a contractor's), delete that NS record in the zone's Name Servers tab." RISK
+            }
+        }
         if ($z.IsDsIntegrated -and $c.secureDynamicUpdates -and $z.DynamicUpdate -ne 'Secure') { Invoke-SChange "DNS zone '$zn': secure dynamic updates only (was $($z.DynamicUpdate))" { Set-DnsServerPrimaryZone -Name $zn -DynamicUpdate Secure } }
         elseif (-not $z.IsDsIntegrated -and $c.disableInsecureUpdatesOnFileZones -and $z.DynamicUpdate -eq 'NonsecureAndSecure') { Invoke-SChange "DNS zone '$zn' (file-backed): nonsecure dynamic updates disabled" { Set-DnsServerPrimaryZone -Name $zn -DynamicUpdate None } }
     }

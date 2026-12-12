@@ -25,6 +25,12 @@
   "_defaultPasswordHelp": "Password given to every authorized user except the account running the script. Must meet the password policy below (length + complexity). Leave empty to be prompted. Stored in plain text.",
   "defaultPassword": "",
 
+  "_extraServicesToDisableHelp": "Extra Windows service names to stop and disable on this image (e.g. a monitoring agent the README says is not used).",
+  "extraServicesToDisable": [],
+
+  "_servicesToKeepHelp": "Services that must never be disabled, with the startup type to enforce: [{ \"name\": \"gupdate\", \"startupType\": \"Automatic\" }]. Manual services are only re-enabled if disabled.",
+  "servicesToKeep": [],
+
   "_OPTIONS": "Everything below has safe defaults. Change only if you understand the effect. Each option says what it does and whether it can cost points.",
 
   "accountPolicy": {
@@ -162,6 +168,10 @@
     "filesAction": "Report",
     "_attemptUninstall": "Offers to uninstall each prohibited program one at a time.",
     "attemptUninstall": false,
+    "_chromePolicies": "Applies Chrome security policies (Safe Browsing, pop-ups, dangerous downloads, no saved passwords) and removes policies that block Chrome updates.",
+    "chromePolicies": false,
+    "_setChromeDefaultBrowser": "Makes Chrome the default browser for all users via the DefaultAssociationsConfiguration policy (applies at next sign-in). Only if Chrome is installed.",
+    "setChromeDefaultBrowser": false,
     "fixUnquotedServicePaths": true,
     "disableSuspiciousTasks": true,
     "installDefenderIfMissing": true,
