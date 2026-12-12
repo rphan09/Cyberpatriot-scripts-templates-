@@ -1606,12 +1606,8 @@ function Invoke-SRegistry {
         if (-not (Test-SEntryApplies $entry)) { continue }
         Set-SReg -Path $entry.Path -Name $entry.Name -Type $entry.Type -Value $entry.Value -Label $entry.Desc
     }
-    # SMBv1 client driver: only disable it when the Workstation service does not depend on it,
-    # otherwise the Workstation (and Netlogon) service would fail to start.
-    $dep = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation' -ErrorAction SilentlyContinue).DependOnService)
-    if ((Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10') -and -not ($dep -match '(?i)mrxsmb10')) {
-        Set-SReg 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10' 'Start' DWord 4 'Disable the SMBv1 client driver'
-    }
+    # The SMBv1 client driver (mrxsmb10) is NOT disabled directly: on a DC that broke the Workstation and
+    # Netlogon services before reboot. Removing the FS-SMB1 feature (Features step) removes SMB1 safely.
     if ([bool](Get-SOpt 'tls' 'hardenSchannel' $true)) { Set-SSchannel }
     if ([bool](Get-SOpt 'misc' 'setChromeDefaultBrowser' $false)) {
         $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -1758,7 +1754,7 @@ function Invoke-SServices {
         @('WebClient', 'WebDAV client', @('WebDAV')), @('WMSvc', 'IIS Web Management (remote IIS admin)', @()), @('SNMPTRAP', 'SNMP Trap', @('SNMP')), @('AJRouter', 'AllJoyn Router', @()),
         @('irmon', 'Infrared monitor', @()), @('RasAuto', 'Remote Access Auto Connection', @('VPN')), @('WinRM', 'Windows Remote Management', @('WinRM')), @('SQLBrowser', 'SQL Server Browser', @('SQL')),
         @('TeamViewer', 'TeamViewer', @()), @('AnyDesk', 'AnyDesk', @()), @('LMIGuardianSvc', 'LogMeIn', @()), @('RServer3', 'Radmin', @()), @('winvnc4', 'VNC', @('VNC')),
-        @('MSiSCSI', 'iSCSI Initiator', @()), @('NetTcpPortSharing', 'Net.Tcp Port Sharing', @()), @('ALG', 'Application Layer Gateway', @('VPN')), @('Spooler', 'Print Spooler (PrintNightmare)', @('Printing'))
+        @('MSiSCSI', 'iSCSI Initiator', @()), @('ALG', 'Application Layer Gateway', @('VPN')), @('Spooler', 'Print Spooler (PrintNightmare)', @('Printing'))
     )
     $toDisable = @()
     foreach ($s in $static) { if (-not (Test-SAnyCritical $s[2])) { $toDisable += [pscustomobject]@{ Name = $s[0]; Why = $s[1] } } }
@@ -2479,11 +2475,13 @@ function Invoke-STasks {
         '(?i)\\(temp|appdata|users\\public|programdata|perflogs)\\', '(?i)https?://', '(?i)net(1)?\s+user\s+\S+\s+\S+.*/add', '(?i)net(1)?\s+(local)?group\s+"?(administrators|domain admins)',
         '(?i)-w(indowstyle)?\s+hidden', '(?i)vssadmin|ntdsutil|reg\s+save|procdump|mimikatz|sekurlsa')
     $regex = $patterns -join '|'
+    $strongRegex = @($patterns | Where-Object { $_ -notmatch 'rundll32|https\?' }) -join '|'
     $rows = @()
     foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
         $actions = @($t.Actions | ForEach-Object { if ($_.PSObject.Properties['Execute']) { ("$($_.Execute) $($_.Arguments)").Trim() } else { $_.CimClass.CimClassName } }) -join ' | '
         $isMs = $t.TaskPath -like '\Microsoft\*'
-        $sus = ($actions -match $regex)
+        # Built-in Windows tasks use rundll32/cscript/URLs normally, so for \Microsoft\ tasks only the strong patterns count.
+        $sus = if ($isMs) { ($actions -match $strongRegex) } else { ($actions -match $regex) }
         if ($isMs -and -not $sus) { continue }
         $rows += [pscustomobject]@{ Path = "$($t.TaskPath)$($t.TaskName)"; State = [string]$t.State; Author = $t.Author; RunAs = $t.Principal.UserId; RunLevel = [string]$t.Principal.RunLevel; Triggers = (@($t.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace 'MSFT_Task|Trigger' }) -join ','); Actions = $actions; Suspicious = $sus }
         if ($sus -and [bool](Get-SOpt 'misc' 'disableSuspiciousTasks' $true) -and $t.State -ne 'Disabled') {
@@ -2610,7 +2608,7 @@ function Invoke-SPersistence {
     $ac = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls' -ErrorAction SilentlyContinue
     if ($ac) { foreach ($p in $ac.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' }) { & $add 'AppCertDlls entry' "$($p.Name)=$($p.Value)" } }
     $be = @((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).BootExecute)
-    foreach ($b in $be) { if ($b -and $b -ne 'autocheck autochk *') { & $add 'Non-default BootExecute' $b } }
+    foreach ($b in $be) { if ($b -and $b -notmatch '^autocheck autochk( /q)?( /v)? \*$') { & $add 'Non-default BootExecute' $b } }
     $hcuWl = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ($hcuWl.Shell) { & $add 'Per-user Winlogon Shell override' $hcuWl.Shell }
     foreach ($n in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify' -ErrorAction SilentlyContinue)) { & $add 'Winlogon Notify package' $n.PSChildName }
@@ -2662,7 +2660,7 @@ function Invoke-SPersistence {
     # ---- WMI subscriptions ----------------------------------------------------------------------------
     foreach ($cls in @('__EventFilter', 'CommandLineEventConsumer', 'ActiveScriptEventConsumer', '__FilterToConsumerBinding')) {
         foreach ($o in @(Get-CimInstance -Namespace 'root\subscription' -ClassName $cls -ErrorAction SilentlyContinue)) {
-            if ($o.Name -in @('SCM Event Log Filter', 'SCM Event Log Consumer', 'BVTFilter')) { continue }
+            if ($o.Name -in @('SCM Event Log Filter', 'SCM Event Log Consumer', 'BVTFilter') -or "$($o.Consumer) $($o.Filter)" -match 'SCM Event Log') { continue }
             $detail = if ($o.PSObject.Properties['CommandLineTemplate']) { $o.CommandLineTemplate } elseif ($o.PSObject.Properties['ScriptText']) { $o.ScriptText } elseif ($o.PSObject.Properties['Query']) { $o.Query } else { [string]$o.Consumer }
             & $add "WMI subscription $cls '$($o.Name)'" $detail
         }
